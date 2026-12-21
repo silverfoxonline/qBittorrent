@@ -753,7 +753,7 @@ window.qBittorrent.DynamicTable = (function() {
                     --i;
                 }
 
-            const trs = this.tableBody.getElements('tr');
+            const trs = this.tableBody.getElements('tr[data-row-id]');
 
             for (let rowPos = 0; rowPos < rows.length; ++rowPos) {
                 const rowId = rows[rowPos]['rowId'];
@@ -1062,6 +1062,71 @@ window.qBittorrent.DynamicTable = (function() {
                 }
             });
             button.inject($('preferencesButton'), 'before');
+            const title = '打开种子网页';
+            const pageIcon = new Element('img', { src: 'images/torrent-page.svg', alt: '' });
+            const pageButton = new Element('a', { role: 'button', tabindex: '0', title: title, 'aria-label': title });
+            pageButton.adopt(pageIcon.clone().addClass('mochaToolButton').setProperties({ width: 24, height: 24 }));
+            pageButton.inject(button, 'after');
+            this.pageButton = pageButton;
+            this.updateSelectHeaderCheckbox();
+            const link = new Element('a', { href: '#' });
+            link.adopt(pageIcon.setProperties({ width: 16, height: 16 }));
+            link.appendText(' ' + title);
+            new Element('li').adopt(link).inject($('copyName').getParent('ul').getParent('li'), 'before');
+            const openPages = e => {
+                e.stop();
+                this.contextMenu.hide();
+                if (this.selectedRows.length && !this.openingPages)
+                    this.openTorrentPages();
+            };
+            link.addEvent('click', openPages);
+            pageButton.addEvent('click', openPages);
+            pageButton.addEvent('keydown', e => {
+                if (e.key === 'enter' || e.key === 'space') openPages(e);
+            });
+        },
+
+        openTorrentPages: async function() {
+            const ids = this.selectedRows.slice();
+            this.openingPages = true;
+            const urls = new Set();
+            let failed = 0;
+            try {
+                const readComment = async id => {
+                    try {
+                        const response = await fetch('api/v2/torrents/properties?hash=' + encodeURIComponent(id));
+                        if (!response.ok) throw new Error(response.statusText);
+                        const { comment } = await response.json();
+                        for (const match of (comment || '').match(/https?:\/\/[^\s<>"'，。；【】]+/gi) || []) {
+                            const url = new URL(match.replace(/[.,;)\]]+$/, ''));
+                            if (!url.username && !url.password) urls.add(url.href);
+                        }
+                    }
+                    catch {
+                        ++failed;
+                    }
+                };
+                for (let i = 0; i < ids.length; i += 6)
+                    await Promise.all(ids.slice(i, i + 6).map(readComment));
+                if (!urls.size) {
+                    alert(failed ? '未找到可打开的链接，部分种子注释读取失败。' : '所选种子的注释中没有网页链接。');
+                    return;
+                }
+                if (urls.size > 10 && !confirm('将打开 ' + urls.size + ' 个网页，是否继续？')) return;
+                for (const url of urls) {
+                    const tab = window.open('about:blank', '_blank');
+                    if (!tab) {
+                        alert('浏览器拦截了新标签页，请允许此站点的弹出式窗口后重试。');
+                        break;
+                    }
+                    tab.opener = null;
+                    tab.document.head.appendChild(Object.assign(document.createElement('meta'), { name: 'referrer', content: 'no-referrer' }));
+                    tab.location.replace(url);
+                }
+            }
+            finally {
+                this.openingPages = false;
+            }
         },
 
         saveCollapsedGroups: function() {
@@ -1144,7 +1209,11 @@ window.qBittorrent.DynamicTable = (function() {
         },
 
         updateTable: function(fullUpdate = false) {
-            this.tableBody.getElements('tr.contentGroupHeader').each(function(header) { header.destroy(); });
+            const headers = new Map();
+            this.tableBody.getElements('tr.contentGroupHeader').each(header => {
+                if (this.groupingEnabled) headers.set(header.groupKey, header);
+                else header.destroy();
+            });
             this.tableBody.getElements('tr[data-row-id]').each(function(tr) {
                 tr.style.display = '';
                 tr.removeClass('contentGroupChildOdd').removeClass('contentGroupChildEven');
@@ -1162,119 +1231,138 @@ window.qBittorrent.DynamicTable = (function() {
                 if (!groups.has(key)) groups.set(key, []);
                 groups.get(key).push(row);
             }.bind(this));
+            const layout = this.columns.map(column => column.name + ':' + column.visible + ':' + column.force_hide).join('|');
             groups.forEach(function(members, key) {
                 if (members.length < 2) return;
                 const first = this.getTrByRowId(members[0].rowId);
                 if (!first) return;
-                const header = new Element('tr', { 'class': 'contentGroupHeader' });
-                header.groupKey = key;
+                let header = headers.get(key);
+                headers.delete(key);
+                if (header && header.groupLayout !== layout) {
+                    header.destroy();
+                    header = null;
+                }
+                if (!header) header = this.createGroupHeader(key, layout);
                 header.groupMembers = members.map(member => member.rowId);
-                const icon = new Element('button', { type: 'button' });
-                icon.setStyles({ display: 'inline-block', width: '14px', height: '14px', padding: '0', 'line-height': '12px', 'text-align': 'center', border: '1px solid black', 'border-radius': '2px', cursor: 'pointer' });
-                const render = function() {
-                    const collapsed = this.collapsedGroups.has(key);
-                    icon.set('text', collapsed ? '+' : '−');
-                    icon.setProperty('aria-expanded', collapsed ? 'false' : 'true');
-                    icon.setProperty('aria-label', collapsed ? '展开分组' : '折叠分组');
-                    members.forEach(function(member) {
-                        const tr = this.getTrByRowId(member.rowId);
-                        if (tr) tr.style.display = collapsed ? 'none' : '';
-                    }.bind(this));
-                }.bind(this);
-                icon.addEvent('click', function(e) {
-                    e.stop();
-                    if (this.collapsedGroups.has(key)) this.collapsedGroups.delete(key);
-                    else {
-                        this.collapsedGroups.add(key);
-                    }
-                    this.saveCollapsedGroups();
-                    render();
-                    this.setRowClass();
-                    this.updateSelectHeaderCheckbox();
-                    this.onSelectedRowChanged();
-                }.bind(this));
-                header.addEvent('click', function(e) {
-                    e.stop();
-                    this.selectContentRow(header, e);
-                }.bind(this));
-                header.addEvent('contextmenu', function(e) {
-                    if (!header.groupMembers.every(id => this.selectedRows.contains(id))) {
-                        this.selectedRows = header.groupMembers.slice();
-                        this.setRowClass(); this.updateSelectHeaderCheckbox(); this.onSelectedRowChanged();
-                    }
-                    this.contextMenu.triggerMenu(e, header);
-                }.bind(this));
-                const data = members.map(member => member.full_data);
-                const summary = Object.assign({}, data[0]);
-                const numeric = (field) => data.map(item => item[field]).filter(value => typeof value === 'number' && Number.isFinite(value));
-                ['dlspeed', 'upspeed', 'amount_left', 'time_active', 'seeding_time', 'last_activity'].forEach(function(field) {
-                    const values = numeric(field);
-                    if (values.length === data.length) summary[field] = Math.max(...values);
-                    else delete summary[field];
+                if (header.nextSibling !== first) header.inject(first, 'before');
+                this.updateGroupHeader(header, members);
+                members.forEach((member, index) => {
+                    const tr = this.getTrByRowId(member.rowId);
+                    tr.addClass(index % 2 ? 'contentGroupChildEven' : 'contentGroupChildOdd');
+                    tr.cells[this.getColumnPos('name')].addClass('contentGroupChildName');
                 });
-                const added = numeric('added_on');
-                if (added.length === data.length) summary.added_on = Math.min(...added);
-                else delete summary.added_on;
-                const completed = numeric('completed');
-                if (completed.length === data.length) summary.completed = Math.min(...completed);
-                else delete summary.completed;
-                const progress = numeric('progress');
-                if (progress.length === data.length) summary.progress = progress.reduce((sum, value) => sum + value, 0) / progress.length;
-                const incomplete = data.filter(item => item.amount_left > 0);
-                const etas = incomplete.map(item => item.eta).filter(value => typeof value === 'number' && Number.isFinite(value));
-                if (etas.length === incomplete.length)
-                    summary.eta = etas.length ? Math.max(...etas) : window.qBittorrent.Misc.MAX_ETA;
-                else delete summary.eta;
-                const summaryColumns = new Set(['size', 'total_size', 'progress', 'status', 'dlspeed', 'upspeed', 'eta', 'added_on', 'save_path', 'amount_left', 'completed', 'time_active', 'last_activity']);
-                const selectColumn = this.columns['select'];
-                const iconColumn = ((selectColumn.visible !== '0') && !selectColumn.force_hide) ? 'select' : 'name';
-                this.columns.forEach(function(column) {
-                    const cell = new Element('td');
-                    if ((column.visible === '0') || column.force_hide) cell.addClass('invisible');
-                    if (column.name === 'name') {
+                header.renderGroup();
+            }.bind(this));
+            headers.forEach(header => header.destroy());
+            this.setRowClass();
+            this.updateSelectHeaderCheckbox();
+        },
+
+        createGroupHeader: function(key, layout) {
+            const header = new Element('tr', { 'class': 'contentGroupHeader' });
+            header.groupLayout = layout;
+            header.groupKey = key;
+            const icon = new Element('button', { type: 'button' });
+            icon.setStyles({ display: 'inline-block', width: '14px', height: '14px', padding: '0', 'line-height': '12px', 'text-align': 'center', border: '1px solid black', 'border-radius': '2px', cursor: 'pointer' });
+            header.renderGroup = function() {
+                const collapsed = this.collapsedGroups.has(key);
+                icon.set('text', collapsed ? '+' : '−');
+                icon.setProperty('aria-expanded', collapsed ? 'false' : 'true');
+                icon.setProperty('aria-label', collapsed ? '展开分组' : '折叠分组');
+                header.groupMembers.forEach(function(id) {
+                    const tr = this.getTrByRowId(id);
+                    if (tr) tr.style.display = collapsed ? 'none' : '';
+                }.bind(this));
+            }.bind(this);
+            icon.addEvent('click', function(e) {
+                e.stop();
+                if (this.collapsedGroups.has(key)) this.collapsedGroups.delete(key);
+                else {
+                    this.collapsedGroups.add(key);
+                }
+                this.saveCollapsedGroups();
+                header.renderGroup();
+                this.setRowClass();
+                this.updateSelectHeaderCheckbox();
+                this.onSelectedRowChanged();
+            }.bind(this));
+            header.addEvent('click', function(e) {
+                e.stop();
+                this.selectContentRow(header, e);
+            }.bind(this));
+            header.addEvent('contextmenu', function(e) {
+                if (!header.groupMembers.every(id => this.selectedRows.contains(id))) {
+                    this.selectedRows = header.groupMembers.slice();
+                    this.setRowClass(); this.updateSelectHeaderCheckbox(); this.onSelectedRowChanged();
+                }
+                this.contextMenu.triggerMenu(e, header);
+            }.bind(this));
+            header.groupIcon = icon;
+            return header;
+        },
+
+        updateGroupHeader: function(header, members) {
+            const icon = header.groupIcon;
+            const data = members.map(member => member.full_data);
+            const summary = Object.assign({}, data[0]);
+            const numeric = (field) => data.map(item => item[field]).filter(value => typeof value === 'number' && Number.isFinite(value));
+            ['dlspeed', 'upspeed', 'amount_left', 'time_active', 'seeding_time', 'last_activity'].forEach(function(field) {
+                const values = numeric(field);
+                if (values.length === data.length) summary[field] = Math.max(...values);
+                else delete summary[field];
+            });
+            const added = numeric('added_on');
+            if (added.length === data.length) summary.added_on = Math.min(...added);
+            else delete summary.added_on;
+            const completed = numeric('completed');
+            if (completed.length === data.length) summary.completed = Math.min(...completed);
+            else delete summary.completed;
+            const progress = numeric('progress');
+            if (progress.length === data.length) summary.progress = progress.reduce((sum, value) => sum + value, 0) / progress.length;
+            const incomplete = data.filter(item => item.amount_left > 0);
+            const etas = incomplete.map(item => item.eta).filter(value => typeof value === 'number' && Number.isFinite(value));
+            if (etas.length === incomplete.length)
+                summary.eta = etas.length ? Math.max(...etas) : window.qBittorrent.Misc.MAX_ETA;
+            else delete summary.eta;
+            const summaryColumns = new Set(['size', 'total_size', 'progress', 'status', 'dlspeed', 'upspeed', 'eta', 'added_on', 'save_path', 'amount_left', 'completed', 'time_active', 'last_activity']);
+            const selectColumn = this.columns['select'];
+            const iconColumn = ((selectColumn.visible !== '0') && !selectColumn.force_hide) ? 'select' : 'name';
+            this.columns.forEach(function(column, index) {
+                const cell = header.cells[index] || new Element('td').inject(header);
+                if ((column.visible === '0') || column.force_hide) cell.addClass('invisible');
+                if (column.name === 'name') {
+                    if (!cell.firstChild) {
                         if (iconColumn === 'name') cell.adopt(icon);
                         cell.appendText(members[0].full_data.name + ' (' + members.length + ')');
                     }
-                    else if (column.name === iconColumn) {
-                        cell.setStyle('text-align', 'center');
-                        cell.adopt(icon);
+                    else if (header.memberCount !== members.length)
+                        cell.lastChild.nodeValue = members[0].full_data.name + ' (' + members.length + ')';
+                }
+                else if (column.name === iconColumn) {
+                    cell.setStyle('text-align', 'center');
+                    if (!cell.firstChild) cell.adopt(icon);
+                }
+                else if (summaryColumns.has(column.name)) {
+                    if (column.name === 'status') {
+                        const states = new Map();
+                        data.forEach(item => states.set(item.status, (states.get(item.status) || 0) + 1));
+                        const labels = [];
+                        states.forEach(function(count, state) {
+                            const temporary = new Element('td');
+                            column.updateTd(temporary, { full_data: { status: state } });
+                            labels.push(temporary.get('text') + (states.size > 1 ? ' ' + count : ''));
+                        });
+                        cell.set('text', labels.join(' · '));
                     }
-                    else if (summaryColumns.has(column.name)) {
-                        if (column.name === 'status') {
-                            const states = new Map();
-                            data.forEach(item => states.set(item.status, (states.get(item.status) || 0) + 1));
-                            const labels = [];
-                            states.forEach(function(count, state) {
-                                const temporary = new Element('td');
-                                column.updateTd(temporary, { full_data: { status: state } });
-                                labels.push(temporary.get('text') + (states.size > 1 ? ' ' + count : ''));
-                            });
-                            cell.set('text', labels.join(' · '));
-                        }
-                        else if (column.name !== 'progress' && column.dataProperties.every(field => summary[field] !== undefined))
-                            column.updateTd(cell, { full_data: summary });
-                    }
-                    header.adopt(cell);
-                });
-                header.inject(first, 'before');
-                const progressColumn = this.columns['progress'];
-                if ((progress.length === data.length) && (progressColumn.visible !== '0') && !progressColumn.force_hide)
-                    progressColumn.updateTd(header.getElements('td')[this.getColumnPos('progress')], { full_data: summary });
-                let previous = header;
-                members.forEach(function(member, index) {
-                    const tr = this.getTrByRowId(member.rowId);
-                    if (tr) {
-                        tr.addClass(index % 2 ? 'contentGroupChildEven' : 'contentGroupChildOdd');
-                        tr.getElements('td')[this.getColumnPos('name')].addClass('contentGroupChildName');
-                        if (previous.nextSibling !== tr)
-                            tr.inject(previous, 'after');
-                        previous = tr;
-                    }
-                }.bind(this));
-                render();
-            }.bind(this));
-            this.setRowClass();
-            this.updateSelectHeaderCheckbox();
+                    else if (column.name !== 'progress' && column.dataProperties.every(field => summary[field] !== undefined))
+                        column.updateTd(cell, { full_data: summary });
+                    else if (column.name !== 'progress') cell.empty();
+                }
+            });
+            header.memberCount = members.length;
+            const progressColumn = this.columns['progress'];
+            if ((progress.length === data.length) && (progressColumn.visible !== '0') && !progressColumn.force_hide)
+                progressColumn.updateTd(header.getElements('td')[this.getColumnPos('progress')], { full_data: summary });
         },
 
         initColumns: function() {
@@ -1963,6 +2051,10 @@ window.qBittorrent.DynamicTable = (function() {
         },
 
         updateSelectHeaderCheckbox: function() {
+            if (this.pageButton) {
+                this.pageButton.setProperty('aria-disabled', this.selectedRows.length ? 'false' : 'true');
+                this.pageButton.style.opacity = this.selectedRows.length ? '1' : '0.4';
+            }
             const filteredRows = this.tableBody ? this.getFilteredAndSortedRows() : [];
             const selectedCount = filteredRows.filter(row => this.isRowSelected(row.rowId)).length;
             $$('input.torrentSelectionHeaderCheckbox').each(function(checkbox) {

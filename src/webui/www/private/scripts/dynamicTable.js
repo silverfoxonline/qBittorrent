@@ -882,10 +882,10 @@ window.qBittorrent.DynamicTable = (function() {
 
         removeRow: function(rowId) {
             this.selectedRows.erase(rowId);
+            this.rows.erase(rowId);
             const tr = this.getTrByRowId(rowId);
             if (tr !== null) {
                 tr.destroy();
-                this.rows.erase(rowId);
                 return true;
             }
             return false;

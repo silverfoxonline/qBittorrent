@@ -484,7 +484,6 @@ const initializeWindows = function() {
                 width: 424,
                 height: 140
             });
-            updateMainData();
         }
     };
 

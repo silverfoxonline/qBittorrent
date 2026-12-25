@@ -640,23 +640,30 @@ window.addEvent('load', function() {
     };
 
     let syncMainDataTimer;
+    const pendingDeletions = new Set();
+    window.syncAfterDeletion = function(hashes) {
+        for (const hash of hashes) pendingDeletions.add(hash);
+    };
+
     const syncMainData = function() {
+        const checkDeletions = pendingDeletions.size ? [...pendingDeletions] : null;
         const url = new URI('api/v2/sync/maindata');
         url.setData('rid', syncMainDataLastResponseId);
         const request = new Request.JSON({
             url: url,
             noCache: true,
             method: 'get',
+            onError: retrySync,
             onFailure: function() {
                 const errorDiv = $('error_div');
                 if (errorDiv)
                     errorDiv.set('html', 'QBT_TR(qBittorrent client is not reachable)QBT_TR[CONTEXT=HttpServer]');
-                syncRequestInProgress = false;
-                syncData(2000);
+                retrySync();
             },
             onSuccess: function(response) {
-                $('error_div').set('html', '');
-                if (response) {
+                try {
+                    if (!response || !response.rid) return retrySync();
+                    $('error_div').set('html', '');
                     clearTimeout(torrentsFilterInputTimer);
                     torrentsFilterInputTimer = -1;
 
@@ -671,9 +678,6 @@ window.addEvent('load', function() {
                         category_list = {};
                         tagList = {};
                         trackerList.clear();
-                    }
-                    if (response['rid']) {
-                        syncMainDataLastResponseId = response['rid'];
                     }
                     if (response['categories']) {
                         for (const key in response['categories']) {
@@ -808,11 +812,28 @@ window.addEvent('load', function() {
                     if (full_update)
                         // re-select previously selected rows
                         torrentsTable.reselectRows(torrentsTableSelectedRows);
+
+                    syncMainDataLastResponseId = response.rid;
+                    if (checkDeletions) {
+                        if (!response.full_update && checkDeletions.some(hash => torrentsTable.rows.has(hash)))
+                            syncMainDataLastResponseId = 0;
+                        checkDeletions.forEach(hash => pendingDeletions.delete(hash));
+                    }
+                }
+                catch (error) {
+                    console.error(error);
+                    syncMainDataLastResponseId = 0;
+                    retrySync();
+                    return;
                 }
                 syncRequestInProgress = false;
                 syncData(getSyncMainDataInterval());
             }
         });
+        function retrySync() {
+            syncRequestInProgress = false;
+            syncData(2000);
+        }
         syncRequestInProgress = true;
         request.send();
     };

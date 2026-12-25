@@ -1087,27 +1087,36 @@ window.qBittorrent.DynamicTable = (function() {
         },
 
         openTorrentPages: async function() {
-            const ids = this.selectedRows.slice();
+            const selected = new Set(this.selectedRows);
+            const ids = [];
+            for (const tr of this.tableBody.querySelectorAll('tr[data-row-id]')) {
+                if (selected.has(tr.rowId)) ids.push(tr.rowId);
+            }
             this.openingPages = true;
             const urls = new Set();
             let failed = 0;
             try {
                 const readComment = async id => {
+                    const links = [];
                     try {
                         const response = await fetch('api/v2/torrents/properties?hash=' + encodeURIComponent(id));
                         if (!response.ok) throw new Error(response.statusText);
                         const { comment } = await response.json();
                         for (const match of (comment || '').match(/https?:\/\/[^\s<>"'，。；【】]+/gi) || []) {
                             const url = new URL(match.replace(/[.,;)\]]+$/, ''));
-                            if (!url.username && !url.password) urls.add(url.href);
+                            if (!url.username && !url.password) links.push(url.href);
                         }
                     }
                     catch {
                         ++failed;
                     }
+                    return links;
                 };
-                for (let i = 0; i < ids.length; i += 6)
-                    await Promise.all(ids.slice(i, i + 6).map(readComment));
+                for (let i = 0; i < ids.length; i += 6) {
+                    const batch = await Promise.all(ids.slice(i, i + 6).map(readComment));
+                    for (const links of batch)
+                        for (const url of links) urls.add(url);
+                }
                 if (!urls.size) {
                     alert(failed ? '未找到可打开的链接，部分种子注释读取失败。' : '所选种子的注释中没有网页链接。');
                     return;
